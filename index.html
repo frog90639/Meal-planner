@@ -326,6 +326,16 @@
   .recipes-toolbar .spacer{flex:1;}
   .builtin-tag{font-size:10.5px;color:var(--ink-soft);border:1px solid var(--paper-line);border-radius:6px;padding:1px 6px;margin-left:6px;font-weight:400;font-family:var(--font-body);}
   .plan-ahead{border-left-color:var(--sage-dark);}
+  .stats-link{display:inline-flex;align-items:center;gap:6px;background:none;border:1.5px solid var(--paper-line);border-radius:20px;padding:8px 12px;font-size:13px;color:var(--ink-soft);cursor:pointer;font-family:inherit;min-height:40px;}
+  .stat-tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:4px 0 14px;}
+  .stat-tile{background:var(--paper);border-radius:12px;padding:10px;text-align:center;}
+  .stat-tile b{display:block;font-size:22px;color:var(--ink);}
+  .stat-tile span{font-size:11.5px;color:var(--ink-soft);}
+  .stat-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px dashed var(--paper-line);font-size:14px;}
+  .stat-row .sn{flex:1;min-width:0;}
+  .stat-row .sn small{display:block;color:var(--ink-soft);font-size:11.5px;}
+  .stat-bar{height:6px;border-radius:3px;background:var(--brick);opacity:.75;margin-top:4px;}
+  .stat-count{font-weight:700;min-width:28px;text-align:right;}
 </style>
 </head>
 <body>
@@ -2832,6 +2842,7 @@ const ICON_PATHS = {
   snow:'<path d="M12 2.5v19M3.8 7.25l16.4 9.5M3.8 16.75l16.4-9.5M9.5 4l2.5 2 2.5-2M9.5 20l2.5-2 2.5 2"/>',
   alert:'<path d="M10.3 3.9 1.9 18a2 2 0 0 0 1.7 3h16.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   today:'<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/>',
+  chart:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   cloud:'<path d="M17.5 19H7a5 5 0 1 1 1-9.9A6 6 0 0 1 19.5 11 4 4 0 0 1 17.5 19z"/><path d="m9.5 14 2 2 3.5-3.5"/>'
 };
 function icon(name, cls){ return `<svg class="ic ${cls||''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]||''}</svg>`; }
@@ -2858,6 +2869,7 @@ function renderRecipesTab(){
       <div class="brand">
         <h1>Recipes</h1>
       </div>
+      <button class="stats-link" onclick="openMealStats()">${icon('chart','ic-sm')} Meal stats</button>
     </div>
     <div class="settings-wrap">
       <input type="search" id="recipeSearch" class="recipe-search" placeholder="Search recipes…" oninput="filterRecipeList()">
@@ -3377,6 +3389,54 @@ function setRecipeGroupBy(mode){
   saveState();
   render();
 }
+/* ---- meal stats: how many times each meal has been had (planned meals on days already gone) ---- */
+function mealHistory(sinceISO){
+  const today = todayISO(), byId = {};
+  Object.keys(state.days).forEach(d=>{
+    if(d >= today || (sinceISO && d < sinceISO)) return;
+    ['lunch','dinner'].forEach(m=>{
+      const sl = state.days[d][m];
+      if(!sl || sl.status!=='planned') return;
+      const key = sl.recipeId && getRecipe(sl.recipeId) ? sl.recipeId : 'name:'+normRecipeName(sl.recipeName);
+      if(!sl.recipeId && !sl.recipeName) return;
+      const e = byId[key] || (byId[key] = {key, name: sl.recipeId && getRecipe(sl.recipeId) ? getRecipe(sl.recipeId).name : sl.recipeName, count:0, last:null, first:null});
+      e.count++;
+      if(!e.last || d > e.last) e.last = d;
+      if(!e.first || d < e.first) e.first = d;
+    });
+  });
+  return byId;
+}
+function mealStatsFor(id){ return mealHistory()[id] || {count:0, last:null}; }
+let mealStatsRange = 'all';
+function openMealStats(range){
+  if(range) mealStatsRange = range;
+  const since = mealStatsRange==='3m' ? addDays(todayISO(), -91) : mealStatsRange==='4w' ? addDays(todayISO(), -28) : null;
+  const hist = Object.values(mealHistory(since)).sort((a,b)=>b.count-a.count || (b.last||'').localeCompare(a.last||''));
+  const total = hist.reduce((n,e)=>n+e.count,0);
+  const max = hist.length ? hist[0].count : 1;
+  const notHad = state.recipes.filter(r=>!r.ephemeral && !mealHistory()[r.id]).length;
+  const firstDay = hist.reduce((f,e)=>!f||e.first<f?e.first:f, null);
+  const chip = (v,l)=>`<button type="button" class="chip ${mealStatsRange===v?'active':''}" onclick="openMealStats('${v}')">${l}</button>`;
+  const rows = hist.map(e=>`
+    <div class="stat-row">
+      <div class="sn">${escapeHtml(e.name||'')}<small>last ${dayShort(e.last)}</small>
+        <div class="stat-bar" style="width:${Math.max(4, Math.round(e.count/max*100))}%;"></div></div>
+      <span class="stat-count">${e.count}</span>
+    </div>`).join('');
+  showOverlay(`
+    <h2>Meal stats</h2>
+    <p class="desc">How many times you've had each meal${firstDay ? `, counted from ${dayShort(firstDay)}` : ''}. Today and future days aren't counted.</p>
+    <div class="chip-group" style="margin-bottom:12px;">${chip('4w','Last 4 weeks')}${chip('3m','Last 3 months')}${chip('all','All time')}</div>
+    <div class="stat-tiles">
+      <div class="stat-tile"><b>${total}</b><span>meals had</span></div>
+      <div class="stat-tile"><b>${hist.length}</b><span>different meals</span></div>
+      <div class="stat-tile"><b>${notHad}</b><span>recipes not had yet</span></div>
+    </div>
+    ${rows || '<p class="hint" style="text-align:left;">Nothing to count yet — meals show up here once their day has passed.</p>'}
+    <div class="btnrow"><button class="btn primary" style="flex:1;" onclick="closeOverlay()">Done</button></div>
+  `);
+}
 function recipeRowHtml(r){
   const bases = baseNames(r).join(', ') || 'No base';
   const types = typeNames(r).join(', ');
@@ -3547,6 +3607,7 @@ function openRecipeEditor(id, preselect){
 
   showOverlay(`
     <h2>${id?'Edit recipe':'Add a recipe'}</h2>
+    ${id ? (()=>{ const st = mealStatsFor(id); return `<p class="hint" style="text-align:left;margin:-6px 0 10px;">${st.count ? `Had ${st.count} time${st.count===1?'':'s'} · last ${dayShort(st.last)}` : 'Not had yet'}</p>`; })() : ''}
     <div class="field">
       <label>Name</label>
       <input type="text" id="editRecipeName" value="${escapeHtml(r.name)}" placeholder="e.g. Chicken traybake">
